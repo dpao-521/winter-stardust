@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="张开手掌，把圣诞树化作星空。握拳，让星光重新聚成树。">
+  <title>圣诞树</title>
+  <style>
+    :root { color-scheme: dark; background: #000; }
+    body { margin: 0; overflow: hidden; }
+    #experience { width: 100%; height: 100vh; height: 100dvh; background: #000; }
+    #experience:fullscreen { height: 100%; }
+    #sky { display: block; width: 100%; height: 100%; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  </style>
+</head>
+<body>
+  <main id="experience" aria-label="圣诞树与星空" aria-keyshortcuts="Space F R">
+    <canvas id="sky" aria-hidden="true"></canvas>
+    <span class="sr-only" id="shape-status" role="status">现在是圣诞树</span>
+    <span class="sr-only" id="camera-status" role="status"></span>
+    <video id="camera-video" muted playsinline hidden></video>
+  </main>
+  <script type="module">
+const TAU = Math.PI * 2;
+const metalTones = [[128, 202, 250], [225, 246, 255], [158, 195, 248], [191, 232, 249], [111, 175, 232]];
+const treeColors = Array.from({ length: 100 }, (_, index) => {
+  const position = index * metalTones.length / 100;
+  const stop = Math.floor(position);
+  const next = metalTones[(stop + 1) % metalTones.length];
+  const channels = metalTones[stop].map((channel, i) => Math.round(channel + (next[i] - channel) * (position - stop)));
+  return `rgb(${channels.join(",")})`;
+});
+const starColors = ["#edf4ff", "#c0d4eb", "#f1dfb9", "#9dbbdc", "#f7f3e9"];
+const fireworkColors = ["#b9e4ff", "#bfa3ff", "#83ecea", "#ffd19a", "#f4a9d6"];
+const baubleTones = [
+  ["#fff2bc", "#c29432", "#634116", "#1d1511"],
+  ["#e1faff", "#389dc3", "#114568", "#071b2d"],
+  ["#ffffff", "#acbbd2", "#435670", "#151e34"],
+];
+
+function clamp01(value) {
+  return Math.min(1, Math.max(0, value));
+}
+
+function ease(value) {
+  const t = clamp01(value);
+  return t * t * (3 - 2 * t);
+}
+
+function unitWrap(value) {
+  return value - Math.floor(value);
+}
+
+function seededRandom(seed) {
+  let state = seed;
+  return () => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+function starPath(ctx, x, y, radius, points, inner) {
+  ctx.beginPath();
+  for (let i = 0; i < points * 2; i++) {
+    const angle = i * Math.PI / points - Math.PI / 2;
+    const length = radius * (i % 2 ? inner : 1);
+    const sx = x + Math.cos(angle) * length;
+    const sy = y + Math.sin(angle) * length;
+    if (i === 0) ctx.moveTo(sx, sy);
+    else ctx.lineTo(sx, sy);
+  }
+  ctx.closePath();
+}
+
+function makeSprite(color, sharp = false) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 48;
+  const ctx = canvas.getContext("2d");
+  const halo = ctx.createRadialGradient(24, 24, 0, 24, 24, 24);
+  halo.addColorStop(0, "#ffffffe0");
+  halo.addColorStop(.17, "#ffffff86");
+  halo.addColorStop(.48, "#ffffff30");
+  halo.addColorStop(1, "#ffffff00");
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, 48, 48);
+  ctx.globalCompositeOperation = "source-in";
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 48, 48);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#fff9";
+  if (sharp) {
+    starPath(ctx, 24, 24, 18, 4, .12);
+  } else {
+    ctx.beginPath();
+    ctx.arc(24, 24, 4.5, 0, TAU);
+  }
+  ctx.fill();
+  return canvas;
+}
+
+function makeBauble(colors) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 80;
+  const ctx = canvas.getContext("2d");
+  const metal = ctx.createRadialGradient(29, 27, 1, 44, 47, 40);
+  [0, .43, .81, 1].forEach((stop, index) => metal.addColorStop(stop, colors[index]));
+  ctx.fillStyle = metal;
+  ctx.beginPath();
+  ctx.arc(40, 44, 32, 0, TAU);
+  ctx.fill();
+
+  const reflection = ctx.createRadialGradient(27, 29, 0, 27, 29, 13);
+  reflection.addColorStop(0, "#fff9");
+  reflection.addColorStop(.38, "#fff3");
+  reflection.addColorStop(1, "#fff0");
+  ctx.fillStyle = reflection;
+  ctx.fillRect(14, 16, 26, 26);
+  ctx.strokeStyle = colors[0];
+  ctx.globalAlpha = .28;
+  ctx.lineWidth = 1.75;
+  ctx.beginPath();
+  ctx.arc(40, 44, 31, .25, 1.46);
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = colors[1];
+  ctx.fillRect(34, 8, 12, 6);
+  ctx.fillStyle = colors[0];
+  ctx.fillRect(36, 8, 7, 2);
+  return canvas;
+}
+
+function makeSnowflake() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext("2d");
+  ctx.translate(32, 32);
+  ctx.lineCap = "round";
+  ctx.strokeStyle = "#d5f4ff";
+  ctx.shadowColor = "#73caff";
+  ctx.shadowBlur = 6;
+  ctx.lineWidth = 1.3;
+  ctx.beginPath();
+  for (let arm = 0; arm < 6; arm++) {
+    ctx.rotate(TAU / 6);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -24);
+    for (const fork of [13, 20]) {
+      ctx.moveTo(-5, -fork - 4);
+      ctx.lineTo(0, -fork);
+      ctx.lineTo(5, -fork - 4);
+    }
+  }
+  ctx.stroke();
+  return canvas;
+}
+
+function garlandPosition(t) {
+  const angle = t * TAU * 3.9 + .65;
+  const radius = 23 + 153 * t ** .91;
+  return { x: Math.cos(angle) * radius, y: -151 + 326 * t, z: Math.sin(angle) * radius };
+}
+
+function makeParticles() {
+  const random = seededRandom(20261225);
+  const particles = [];
+  const add = (x, y, z, tint, size, brightness, details) => {
+    const depth = random();
+    const trail = depth > .997;
+    const speed = trail ? .11 + random() * .12 : .006 + depth ** 3 * .034;
+    const heading = random() * TAU;
+    particles.push({
+      x, y, z, tint, size, brightness, trail, ...details,
+      phase: random() * TAU,
+      sway: random() * .85 + .35,
+      release: .02 + clamp01((y + 165) / 368) * .29 + random() * .046,
+      curve: .35 + random() * .43,
+      skyX: random(),
+      skyY: random(),
+      skyVx: Math.cos(heading) * speed,
+      skyVy: Math.sin(heading) * speed * .8,
+      skySize: trail ? 1.4 + random() : .37 + depth ** 3.8 * 1.53,
+      skyTint: Math.floor(random() * starColors.length),
+      skyLight: trail ? .65 + random() * .28 : .042 + depth ** 2.7 * (.36 + random() * .40),
+    });
+  };
+
+  for (let tier = 0; tier < 10; tier++) {
+    const down = (tier + .42) / 9.55;
+    const branches = 7 + tier;
+    const samples = 25 + tier * 4;
+    const reach = 12 + 148 * down ** .93;
+    for (let branch = 0; branch < branches; branch++) {
+      const azimuth = (branch / branches) * TAU + tier * 1.68 + random() * .36;
+      const radialX = Math.cos(azimuth);
+      const radialZ = Math.sin(azimuth);
+      const length = reach * (.78 + random() * .24);
+      const baseY = -166 + down * 317 + (random() - .5) * 9;
+      for (let i = 0; i < samples; i++) {
+        const along = .18 + .82 * random() ** .69;
+        const radius = length * along;
+        const spread = (random() - .5) * (7 + down * 24) * Math.sin(along * Math.PI);
+        const x = radialX * radius - radialZ * spread;
+        const z = radialZ * radius + radialX * spread;
+        const y = baseY - Math.sin(along * Math.PI) * (4 + down * 9) +
+          along ** 2 * (3 + down * 17) + (random() - .5) * (5 + down * 9);
+        const needleAngle = azimuth + (random() - .5) * 1.85;
+        const frost = .20 + random() * .48 + along * .27;
+        add(x, y, z, Math.floor(random() * 15), .33 + random() ** 2.6 * .9, frost, {
+          needleX: Math.cos(needleAngle),
+          needleZ: Math.sin(needleAngle),
+          needleY: (random() - .58) * 1.0,
+          needleLength: .75 + random() ** 2 * (2 + down * 2.1),
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < 315; i++) {
+    const t = .013 + i / 320;
+    const { x, y, z } = garlandPosition(t);
+    add(x, y, z, 14, .44 + random() ** 2 * 1.12,
+      .52 + random() * .45, { lamp: t });
+  }
+
+  for (let i = 0; i < 115; i++) {
+    const t = .064 + random() * .915;
+    const angle = random() * TAU;
+    const radius = (15 + 140 * t ** .91) * (.72 + random() * .27);
+    add(Math.cos(angle) * radius, -165 + t * 324, Math.sin(angle) * radius,
+      9 + Math.floor(random() * 14), .81 + random() ** 2 * 1.51, .55 + random() * .44,
+      { accent: i % 4 === 0 });
+  }
+
+  for (let i = 0; i < 44; i++) {
+    const t = .14 + (i + random() * .65) / 46 * .875;
+    const angle = i * 2.39996 + (random() - .5) * .35;
+    const radius = (13 + 142 * t ** .95) * (.76 + random() * .18);
+    const decoration = i % 5 === 0 ? 3 : i % 3;
+    const size = decoration === 3 ? 6.5 + random() * 3 : 4.5 + t * 2.8 + random() * 1.6;
+    add(Math.cos(angle) * radius, -151 + t * 315, Math.sin(angle) * radius,
+      15, size, .85, { decoration });
+  }
+
+  for (let i = 0; i < 155; i++) {
+    const angle = random() * TAU;
+    const radius = 15 * Math.sqrt(random());
+    add(Math.cos(angle) * radius, 156 + random() * 47, Math.sin(angle) * radius,
+      5, .4 + random() * .9, .28 + random() * .41);
+  }
+  return particles;
+}
+
+function drawBackdrop(ctx, width, height) {
+  const random = seededRandom(1225);
+  const count = Math.min(610, Math.round(width * height / 3300));
+  for (let i = 0; i < count; i++) {
+    const x = random() * width;
+    const y = random() * height;
+    const size = random();
+    ctx.globalAlpha = .07 + Math.pow(random(), 2.35) * .32;
+    ctx.fillStyle = starColors[i % starColors.length];
+    if (size > .993) {
+      starPath(ctx, x, y, 2 + random() * 1.65, 4, .17);
+      ctx.fill();
+    } else {
+      const diameter = size > .90 ? 1.25 : .72;
+      ctx.fillRect(x, y, diameter, diameter);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function makeNebula() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 560;
+  canvas.height = 320;
+  const ctx = canvas.getContext("2d");
+  const clouds = ctx.createImageData(canvas.width, canvas.height);
+  const random = seededRandom(20261202);
+  const grid = Float32Array.from({ length: 4096 }, random);
+
+  function noise(x, y) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = ease(x - ix);
+    const fy = ease(y - iy);
+    const i = ix & 63;
+    const j = (ix + 1) & 63;
+    const a = (iy & 63) * 64;
+    const b = ((iy + 1) & 63) * 64;
+    const upper = grid[a + i] + (grid[a + j] - grid[a + i]) * fx;
+    const lower = grid[b + i] + (grid[b + j] - grid[b + i]) * fx;
+    return upper + (lower - upper) * fy;
+  }
+
+  for (let row = 0; row < canvas.height; row++) {
+    const y = row / (canvas.height - 1);
+    for (let col = 0; col < canvas.width; col++) {
+      const x = col / (canvas.width - 1);
+      const warp = noise(x * 5.2 + 9, y * 6.8) - .5;
+      const left = Math.exp(-(((x - .24) / .291) ** 2) -
+        (((y - .39 - x * .40 + warp * .18) / .171) ** 2));
+      const right = Math.exp(-(((x - .77) / .288) ** 2) -
+        (((y - .60 + (x - .78) * .66 - warp * .20) / .205) ** 2));
+      const base = .40 * Math.exp(-(((x - .47) / .39) ** 2) -
+        (((y - .83 + (x - .43) * .21 + warp * .13) / .080) ** 2));
+      const wispX = x + .12 * warp;
+      const wispY = y + .06 * Math.sin(x * 13 + warp * 2);
+      const detail = .45 * noise(wispX * 7.5, wispY * 10.6) +
+        .28 * noise(wispX * 16.4 + 11, wispY * 23.4) +
+        .17 * noise(wispX * 37.9, wispY * 48.3 + 14) +
+        .10 * noise(wispX * 59.6, wispY * 64.4);
+      const texture = clamp01((detail - .24) * 1.73) ** 1.53;
+      const edge = ease(Math.min(x, 1 - x) * 13) * ease(Math.min(y, 1 - y) * 10);
+      const middle = .56 + .44 * ease(Math.abs(x - .5) / .22);
+      const blue = left + base;
+      const purple = right / Math.max(.001, blue + right);
+      const strength = clamp01((blue + right) * texture * edge * middle * 1.20);
+      const index = (row * canvas.width + col) * 4;
+      clouds.data[index] = 38 + purple * 112 + texture * 29;
+      clouds.data[index + 1] = 98 - purple * 46 + texture * 38;
+      clouds.data[index + 2] = 205 + texture * 44;
+      clouds.data[index + 3] = strength * 251;
+    }
+  }
+  ctx.putImageData(clouds, 0, 0);
+  return canvas;
+}
+
+function makeTreeSky() {
+  const random = seededRandom(20261203);
+  return Array.from({ length: 350 }, (_, index) => {
+    const x = random();
+    const clustered = index < 235;
+    const center = x < .5 ? .39 + x * .40 : .60 - (x - .78) * .66;
+    const y = clustered ? clamp01(center + (random() + random() - 1) * .36) : random();
+    const depth = random();
+    return {
+      x, y, depth, phase: random() * TAU,
+      rate: .36 + random() * 1.07,
+      light: .11 + depth ** 1.75 * .57,
+      tint: Math.floor(random() * starColors.length),
+    };
+  });
+}
+
+function drawTreeSky(ctx, stars, glows, width, height, time, opacity) {
+  for (const star of stars) {
+    const drift = 1 + star.depth * 5;
+    const x = star.x * width + Math.sin(star.phase + time * .31) * drift;
+    const y = star.y * height + Math.cos(star.phase + time * .22) * drift;
+    const pulse = .67 + .33 * Math.sin(star.phase + time * star.rate);
+    ctx.globalAlpha = opacity * star.light * pulse;
+    if (star.depth > .88) {
+      const glow = 2.9 + star.depth * 4.5;
+      ctx.drawImage(glows[star.tint], x - glow, y - glow, glow * 2, glow * 2);
+    } else {
+      const size = .58 + star.depth * .94;
+      ctx.fillStyle = starColors[star.tint];
+      ctx.fillRect(x, y, size, size);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function makeBlueHalo() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  const halo = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  halo.addColorStop(0, "#3869d153");
+  halo.addColorStop(.46, "#1b4eac29");
+  halo.addColorStop(1, "#12327000");
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, 128, 128);
+  return canvas;
+}
+
+function drawTopper(ctx, scale, time, age, opacity, glow) {
+  if (opacity < .01) return;
+  const y = -185 * scale;
+  const radius = 11.8 * scale * (.98 + Math.sin(time * 1.3) * .02);
+  const ignition = 1 - ease((age - .27) / .63);
+  const halo = radius * (4.6 + ignition * 2.4);
+  const beam = (190 + ignition * 105) * scale;
+  ctx.globalAlpha = opacity * (.53 + ignition * .23);
+  ctx.drawImage(glow, -beam, y - 6 * scale, beam * 2, 12 * scale);
+  ctx.globalAlpha = opacity * (.72 + ignition * .22);
+  ctx.drawImage(glow, -halo, y - halo, halo * 2, halo * 2);
+  ctx.globalAlpha = opacity * .67;
+  ctx.fillStyle = "#8cc9ff";
+  starPath(ctx, 0, y, radius * 2.6, 8, .055);
+  ctx.fill();
+  ctx.fillStyle = "#dff7ff";
+  ctx.globalAlpha = opacity;
+  starPath(ctx, 0, y, radius * 1.6, 4, .145);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  starPath(ctx, 0, y, radius * .78, 4, .43);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function project(point, view, result) {
+  const z = point.x * view.sine + point.z * view.cosine;
+  const scale = view.scale * (1 + z * .00125);
+  result.x = (point.x * view.cosine - point.z * view.sine) * scale;
+  result.y = (point.y + z * .13) * scale;
+  result.z = z;
+  result.scale = scale;
+}
+
+function projectGarland(samples, view, spread, time) {
+  if (spread > .66) return null;
+  const tracks = Array.from({ length: 4 }, () => new Path2D());
+  let previous = {};
+  let current = {};
+  project(samples[0], view, previous);
+  for (let i = 1; i < samples.length; i++) {
+    const sample = samples[i];
+    project(sample, view, current);
+    const visible = 1 - ease((spread - sample.t * .29 - .04) / .22);
+    const bright = .5 + .5 * Math.cos(sample.t * TAU * 3.2 - time * 2.15);
+    if (visible > .12) {
+      const front = previous.z + current.z >= -8;
+      const sharp = visible * bright > .45;
+      const path = tracks[(front ? 2 : 0) + (sharp ? 1 : 0)];
+      path.moveTo(previous.x, previous.y);
+      path.lineTo(current.x, current.y);
+    }
+    const projected = previous;
+    previous = current;
+    current = projected;
+  }
+  return tracks;
+}
+
+function drawGarland(ctx, tracks, scale, front) {
+  const first = front ? 2 : 0;
+  for (let index = first; index < first + 2; index++) {
+    const vivid = index % 2 === 1;
+    const light = (front ? .95 : .36) * (vivid ? 1 : .48);
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "#287bdc";
+    ctx.globalAlpha = light * .18;
+    ctx.lineWidth = 8.4 * scale;
+    ctx.stroke(tracks[index]);
+    ctx.strokeStyle = "#56acff";
+    ctx.globalAlpha = light * .37;
+    ctx.lineWidth = 3.95 * scale;
+    ctx.stroke(tracks[index]);
+    ctx.strokeStyle = "#a5e4ff";
+    ctx.globalAlpha = light * .81;
+    ctx.lineWidth = 1.42 * scale;
+    ctx.stroke(tracks[index]);
+  }
+  ctx.globalAlpha = 1;
+}
+
+const launchDuration = .42;
+const fireworkCycle = 11.65;
+
+function makeFirework(random, start, x, y, size, tint, form) {
+  const willow = form === "willow";
+  const count = willow ? 66 : 84;
+  const sparks = Array.from({ length: count }, (_, index) => {
+    const angle = index * TAU / count + (random() - .5) * .070;
+    const speed = form === "ring" ? .82 + random() * .18 :
+      index % 4 === 0 ? .32 + random() * .38 : .69 + random() * .37;
+    return {
+      x: Math.cos(angle) * speed,
+      y: Math.sin(angle) * speed * (willow ? .76 : .92),
+      glow: .35 + random() * .65,
+    };
+  });
+  return {
+    start, x, y, size, tint,
+    duration: willow ? 2.98 : 2.35,
+    fall: willow ? .245 : .115,
+    tail: willow ? .46 : form === "ring" ? .21 : .30,
+    bottom: .67 + random() * .09,
+    bend: (x - .5) * .09,
+    sparks,
+  };
+}
+
+function drawFireworks(ctx, fireworks, glows, width, height, time, opacity) {
+  if (opacity < .01) return;
+  for (const firework of fireworks) {
+    const age = time - firework.start;
+    if (age < 0 || age >= launchDuration + firework.duration) continue;
+    const x = firework.x * width;
+    const y = firework.y * height;
+    const radius = Math.min(width, height) * firework.size;
+    const color = fireworkColors[firework.tint];
+    const glow = glows[firework.tint];
+    if (age < launchDuration) {
+      const flight = age / launchDuration;
+      const tail = Math.max(0, flight - .17);
+      const launchX = t => x + firework.bend * width * (1 - t);
+      const launchY = t => y + (firework.bottom * height - y) * (1 - t) ** 1.24;
+      const headX = launchX(flight);
+      const headY = launchY(flight);
+      const tailColor = ctx.createLinearGradient(launchX(tail), launchY(tail), headX, headY);
+      tailColor.addColorStop(0, "#0000");
+      tailColor.addColorStop(1, color);
+      ctx.globalAlpha = opacity * .40 * Math.min(1, flight * 8);
+      ctx.strokeStyle = tailColor;
+      ctx.lineWidth = .85;
+      ctx.beginPath();
+      ctx.moveTo(launchX(tail), launchY(tail));
+      ctx.lineTo(headX, headY);
+      ctx.stroke();
+      ctx.drawImage(glow, headX - 5, headY - 5, 10, 10);
+      continue;
+    }
+
+    const burstAge = age - launchDuration;
+    const progress = burstAge / firework.duration;
+    const tailAge = Math.max(0, burstAge - firework.tail * (1 - .44 * progress));
+    const distance = radius * (1 - Math.exp(-burstAge * 1.85));
+    const tailDistance = radius * (1 - Math.exp(-tailAge * 1.85));
+    const gravity = radius * firework.fall * burstAge ** 2;
+    const tailGravity = radius * firework.fall * tailAge ** 2;
+    const visibility = opacity * ease(burstAge / .13) * (1 - progress) ** 1.57;
+    const flash = 1 - ease(burstAge / .45);
+    if (flash > .02) {
+      const halo = radius * (.42 + .24 * ease(burstAge / .45));
+      ctx.globalAlpha = opacity * flash * .45;
+      ctx.drawImage(glow, x - halo, y - halo, halo * 2, halo * 2);
+    }
+    ctx.globalAlpha = visibility * .71;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = .66;
+    ctx.beginPath();
+    for (const spark of firework.sparks) {
+      ctx.moveTo(x + spark.x * tailDistance, y + spark.y * tailDistance + tailGravity);
+      ctx.lineTo(x + spark.x * distance, y + spark.y * distance + gravity);
+    }
+    ctx.stroke();
+
+    for (const spark of firework.sparks) {
+      const head = 1.2 + spark.glow * 2;
+      ctx.globalAlpha = visibility * spark.glow;
+      ctx.drawImage(glow, x + spark.x * distance - head, y + spark.y * distance + gravity - head, head * 2, head * 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawStarTrail(ctx, color, x, y, vx, vy, intensity) {
+  const tailX = x - vx * .24;
+  const tailY = y - vy * .24;
+  const tail = ctx.createLinearGradient(tailX, tailY, x, y);
+  tail.addColorStop(0, "#0000");
+  tail.addColorStop(1, color);
+  ctx.globalAlpha = intensity * .58;
+  ctx.lineWidth = .85;
+  ctx.strokeStyle = tail;
+  ctx.beginPath();
+  ctx.moveTo(tailX, tailY);
+  ctx.lineTo(x, y);
+  ctx.stroke();
+}
+
+function createScene(canvas) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return () => {};
+  const backdrop = document.createElement("canvas");
+  const backdropCtx = backdrop.getContext("2d");
+  const particles = makeParticles();
+  const garlandSamples = Array.from({ length: 285 }, (_, index) => {
+    const t = index / 284;
+    return { ...garlandPosition(t), t };
+  });
+  const ornaments = [...baubleTones.map(makeBauble), makeSnowflake()];
+  const treeGlows = treeColors.map(color => makeSprite(color));
+  const treeSparks = treeColors.map(color => makeSprite(color, true));
+  const starGlows = starColors.map(color => makeSprite(color));
+  const starSparks = starColors.map(color => makeSprite(color, true));
+  const fireworkGlows = fireworkColors.map(color => makeSprite(color));
+  const topper = makeSprite("#61b6ff");
+  const blueHalo = makeBlueHalo();
+  const nebula = makeNebula();
+  const treeSky = makeTreeSky();
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const random = seededRandom(20261226);
+  const fireworks = [
+    makeFirework(random, .57, .232, .325, .162, 0, "shell"),
+    makeFirework(random, 1.02, .752, .390, .143, 1, "shell"),
+    makeFirework(random, 1.79, .872, .232, .088, 2, "ring"),
+    makeFirework(random, 2.53, .147, .553, .147, 3, "willow"),
+    makeFirework(random, 3.29, .830, .574, .156, 4, "shell"),
+    makeFirework(random, 4.19, .303, .226, .106, 1, "ring"),
+    makeFirework(random, 4.91, .728, .246, .127, 2, "shell"),
+    makeFirework(random, 5.75, .134, .342, .128, 4, "ring"),
+    makeFirework(random, 6.42, .861, .435, .148, 3, "shell"),
+    makeFirework(random, 7.37, .761, .648, .135, 0, "willow"),
+    makeFirework(random, 8.02, .225, .640, .141, 1, "shell"),
+  ];
+
+  let width = 0;
+  let height = 0;
+  let density = 1;
+  let destination = 0;
+  let spread = 0;
+  let previous = 0;
+  let elapsed = 0;
+  let skyTime = 0;
+  let frame = 0;
+  let settledAt = 0;
+  const projection = {};
+
+  function resize() {
+    const bounds = canvas.getBoundingClientRect();
+    width = bounds.width;
+    height = bounds.height;
+    if (width < 1 || height < 1) return;
+    density = Math.min(devicePixelRatio || 1, 2, Math.sqrt(4800000 / (width * height)));
+    canvas.width = backdrop.width = Math.round(width * density);
+    canvas.height = backdrop.height = Math.round(height * density);
+    backdropCtx.setTransform(density, 0, 0, density, 0, 0);
+    drawBackdrop(backdropCtx, width, height);
+    requestDraw();
+  }
+
+  function requestDraw() {
+    if (!frame) frame = requestAnimationFrame(draw);
+  }
+
+  function draw(now) {
+    frame = 0;
+    const interval = previous ? Math.min(now - previous, 45) : 16;
+    previous = now;
+    const staticMotion = reduceMotion.matches;
+    if (!staticMotion) elapsed += interval / 1000;
+    spread = staticMotion ? destination :
+      clamp01(spread + (destination === 1 ? interval / 1030 : -interval / 1380));
+    if (spread === 0 && settledAt === null) settledAt = elapsed;
+    if (width < 1 || height < 1) return;
+    if (!staticMotion && destination === 1 && spread === 1) skyTime += interval / 1000;
+
+    const treeAge = settledAt === null ? 0 : elapsed - settledAt;
+    const topperLight = (staticMotion ? 1 : ease((treeAge - .10) / .37)) * (1 - ease(spread / .23));
+    const scale = Math.min(width / 417, Math.max(.18, (height - 100) / 445));
+    const rotation = elapsed * .142 + .35;
+    const sine = Math.sin(rotation);
+    const cosine = Math.cos(rotation);
+    const view = { scale, sine, cosine };
+    const tone = elapsed * 2.48;
+    const skyWidth = width + 128;
+    const skyHeight = height + 94;
+    const garland = projectGarland(garlandSamples, view, spread, elapsed);
+    const needles = spread < .86 ? Array.from({ length: 4 }, () => new Path2D()) : null;
+    const decorations = [];
+
+    ctx.setTransform(density, 0, 0, density, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const background = 1 - ease(spread / .75);
+    if (background > .01) {
+      ctx.globalAlpha = background * .94;
+      ctx.drawImage(nebula, 0, 0, width, height);
+      ctx.globalAlpha = 1;
+    }
+    ctx.drawImage(backdrop, 0, 0, width, height);
+    if (background > .01) {
+      const span = Math.min(width * .81, 660 * scale);
+      ctx.globalAlpha = background * .34;
+      ctx.drawImage(blueHalo, (width - span) / 2, .06 * height, span, .87 * height);
+      ctx.globalAlpha = background * .42;
+      ctx.drawImage(blueHalo, (width - span) / 2, height / 2 + 132 * scale, span, 101 * scale);
+      drawTreeSky(ctx, treeSky, starGlows, width, height, elapsed, background);
+    }
+    if (!staticMotion && destination === 0 && spread === 0) {
+      drawFireworks(ctx, fireworks, fireworkGlows, width, height, treeAge % fireworkCycle, .91);
+    }
+
+    ctx.save();
+    ctx.translate(width / 2, height / 2 - scale * 2);
+    if (garland) drawGarland(ctx, garland, scale, false);
+    for (const point of particles) {
+      const mix = ease((spread - point.release) / .64);
+      project(point, view, projection);
+      const { x: tx, y: ty, z, scale: pointScale } = projection;
+      const dx = (unitWrap(point.skyX + skyTime * point.skyVx) - .5) * skyWidth - tx;
+      const dy = (unitWrap(point.skyY + skyTime * point.skyVy) - .5) * skyHeight - ty;
+      const curve = mix * (1 - mix) * point.curve;
+      const x = tx + dx * mix - dy * curve;
+      const y = ty + dy * mix + dx * curve * .78;
+      const twinkle = .89 + .11 * Math.sin(elapsed * point.sway + point.phase);
+      const depth = ease((z + 106) / 208);
+      const treeLight = point.brightness * (.39 + .61 * depth);
+      const intensity = (treeLight + (point.skyLight - treeLight) * mix) * twinkle;
+      if (intensity < .075) continue;
+
+      if (needles && point.needleLength && mix < .59) {
+        const frost = intensity * (1 - ease((mix - .12) / .47));
+        if (frost > .11) {
+          const length = point.needleLength * pointScale * (1 - mix * .60);
+          const needleDepth = point.needleX * sine + point.needleZ * cosine;
+          const ex = (point.needleX * cosine - point.needleZ * sine) * length;
+          const ey = (point.needleY + needleDepth * .13) * length;
+          const path = needles[Math.min(3, Math.floor(frost * 5))];
+          path.moveTo(x - ex * .35, y - ey * .35);
+          path.lineTo(x + ex * .65, y + ey * .65);
+        }
+        if (mix < .31) continue;
+      }
+
+      if (point.decoration !== undefined && mix < .62) {
+        const opacity = (.24 + .76 * depth) * (1 - ease((mix - .06) / .56));
+        decorations.push({ x, y, z, size: point.size * pointScale, opacity, sprite: ornaments[point.decoration] });
+        if (mix < .25) continue;
+      }
+
+      const inSky = mix > .24 + .55 * point.phase / TAU;
+      const tint = inSky ? point.skyTint :
+        Math.floor(tone + point.tint * 1.38 + (point.y + 169) / 72 + point.phase / TAU) % treeColors.length;
+      const baseSize = point.decoration === undefined ? point.size * pointScale : 1.05;
+      const size = baseSize + (point.skySize - baseSize) * mix;
+      const sharp = inSky ? point.skySize > 1.67 && point.skyLight > .38 : point.accent;
+      const color = inSky ? starColors[tint] : treeColors[tint];
+      if (point.trail && mix > .91 && !staticMotion) {
+        drawStarTrail(ctx, color, x, y, point.skyVx * skyWidth, point.skyVy * skyHeight, intensity * mix);
+      }
+      const lamp = point.lamp !== undefined && !inSky;
+      const pulse = lamp ? .70 + .30 * Math.cos(point.lamp * TAU * 3.2 - elapsed * 2.15) ** 2 : 1;
+      ctx.globalAlpha = intensity * pulse;
+      if (sharp || lamp || size > 1.15) {
+        const sprites = inSky ? (sharp ? starSparks : starGlows) : (sharp ? treeSparks : treeGlows);
+        const radius = Math.max(2.3, size * (sharp ? 4.25 : 3.1));
+        ctx.drawImage(sprites[tint], x - radius, y - radius, radius * 2, radius * 2);
+      } else {
+        ctx.fillStyle = color;
+        const diameter = Math.max(.65, size * 1.63);
+        ctx.fillRect(x - diameter / 2, y - diameter / 2, diameter, diameter);
+      }
+    }
+    if (needles) {
+      ctx.lineWidth = Math.max(.54, .57 * scale);
+      ctx.lineCap = "round";
+      for (let i = 0; i < needles.length; i++) {
+        ctx.strokeStyle = i === 3 ? "#e4f6ff" : treeColors[Math.floor(tone + i * 8) % treeColors.length];
+        ctx.globalAlpha = .27 + i * .174;
+        ctx.stroke(needles[i]);
+      }
+    }
+    decorations.sort((a, b) => a.z - b.z);
+    for (const { x, y, size, opacity, sprite } of decorations) {
+      ctx.globalAlpha = opacity;
+      ctx.drawImage(sprite, x - size, y - size, size * 2, size * 2);
+    }
+    if (garland) drawGarland(ctx, garland, scale, true);
+    ctx.globalAlpha = 1;
+    drawTopper(ctx, scale, elapsed, staticMotion ? 2 : treeAge, topperLight, topper);
+    ctx.restore();
+
+    if (!staticMotion) requestDraw();
+  }
+
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
+  reduceMotion.addEventListener("change", requestDraw);
+  resize();
+  return shape => {
+    destination = shape === "stars" ? 1 : 0;
+    if (destination === 0) settledAt = null;
+    requestDraw();
+  };
+}
+
+const experience = document.querySelector("#experience");
+const canvas = document.querySelector("#sky");
+const showShape = createScene(canvas);
+const shapeStatus = document.querySelector("#shape-status");
+const cameraStatus = document.querySelector("#camera-status");
+const video = document.querySelector("#camera-video");
+
+let shape = "tree";
+let session;
+let modelPromise;
+
+function setShape(next) {
+  if (next === shape) return;
+  shape = next;
+  showShape(shape);
+  shapeStatus.textContent = shape === "tree" ? "现在是圣诞树" : "现在是星空";
+}
+
+function toggleShape() {
+  setShape(shape === "tree" ? "stars" : "tree");
+}
+
+async function toggleFullscreen() {
+  if (!document.fullscreenEnabled) return;
+  try {
+    if (document.fullscreenElement === experience) await document.exitFullscreen();
+    else await experience.requestFullscreen();
+  } catch {
+    // The canvas fills the viewport even when native fullscreen is unavailable.
+  }
+}
+
+canvas.addEventListener("click", toggleShape);
+document.addEventListener("keydown", event => {
+  if (event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.code === "Space") {
+    event.preventDefault();
+    toggleShape();
+  } else if (event.code === "KeyF") {
+    void toggleFullscreen();
+  } else if (event.code === "KeyR") {
+    void startCamera();
+  }
+});
+
+function releaseCamera() {
+  const active = session;
+  session = undefined;
+  if (!active) return;
+  cancelAnimationFrame(active.frame);
+  active.stream?.getTracks().forEach(track => track.stop());
+  video.pause();
+  video.srcObject = null;
+}
+
+function failCamera(message) {
+  releaseCamera();
+  cameraStatus.textContent = message;
+}
+
+function cameraFailure(error) {
+  if (error.name === "NotAllowedError" || error.name === "SecurityError") {
+    return "在浏览器中允许访问摄像头后，按 R 重试。";
+  }
+  if (error.name === "NotFoundError") {
+    return "未找到摄像头。按空格键或点击画面可以切换形态。";
+  }
+  if (error.name === "NotReadableError") {
+    return "摄像头暂时无法使用，请关闭正在使用它的应用后重试。";
+  }
+  return "无法开启摄像头，请检查摄像头后按 R 重试。";
+}
+
+function loadModel() {
+  if (modelPromise) return modelPromise;
+  modelPromise = (async () => {
+    const version = "0.10.21";
+    const sources = [
+      `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${version}`,
+      `https://unpkg.com/@mediapipe/tasks-vision@${version}`,
+    ];
+    let failure;
+    for (const source of sources) {
+      try {
+        const { FilesetResolver, GestureRecognizer } = await import(`${source}/vision_bundle.mjs`);
+        const fileset = await FilesetResolver.forVisionTasks(`${source}/wasm`);
+        return await GestureRecognizer.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
+          },
+          runningMode: "VIDEO",
+          numHands: 1,
+          cannedGesturesClassifierOptions: {
+            categoryAllowlist: ["Open_Palm", "Closed_Fist"],
+            scoreThreshold: .50,
+          },
+        });
+      } catch (error) {
+        failure = error;
+      }
+    }
+    throw failure;
+  })().catch(error => {
+    modelPromise = undefined;
+    throw error;
+  });
+  return modelPromise;
+}
+
+const longFingers = [[5, 6, 8], [9, 10, 12], [13, 14, 16], [17, 18, 20]];
+
+function fingerPose(base, knuckle, tip) {
+  const ax = knuckle.x - base.x;
+  const ay = knuckle.y - base.y;
+  const az = knuckle.z - base.z;
+  const bx = tip.x - knuckle.x;
+  const by = tip.y - knuckle.y;
+  const bz = tip.z - knuckle.z;
+  const firstLength = Math.hypot(ax, ay, az);
+  const secondLength = Math.hypot(bx, by, bz);
+  if (!firstLength || !secondLength) return { alignment: 0, reach: Infinity };
+  return {
+    alignment: (ax * bx + ay * by + az * bz) / (firstLength * secondLength),
+    reach: Math.hypot(ax + bx, ay + by, az + bz) / firstLength,
+  };
+}
+
+function jointDistance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+function gestureFromLandmarks(hand) {
+  if (!hand || hand.length !== 21) return "";
+  const fingers = longFingers.map(([base, knuckle, tip]) =>
+    fingerPose(hand[base], hand[knuckle], hand[tip]));
+  const thumbDistance = jointDistance(hand[4], hand[5]);
+  const palmWidth = jointDistance(hand[5], hand[17]);
+  const straight = fingers.filter(finger => finger.alignment >= .76 && finger.reach >= 1.35).length;
+  if (straight === 4) return "stars";
+  if (straight === 3 &&
+    fingers.every(finger => finger.alignment >= .42 && finger.reach >= 1.25) &&
+    thumbDistance > palmWidth * .57
+  ) return "stars";
+
+  // A fist has bent fingers with their tips near the base knuckles.
+  const curled = fingers.filter(finger => finger.alignment <= .18 && finger.reach <= 1.45).length;
+  if (curled >= 3 && thumbDistance <= palmWidth &&
+    fingers.every(finger => finger.alignment < .55 && finger.reach <= 1.85)
+  ) {
+    return "tree";
+  }
+  return "";
+}
+
+function classifyGesture(result) {
+  const hand = result.worldLandmarks[0] ?? result.landmarks[0];
+  const pose = gestureFromLandmarks(hand);
+  if (pose) return pose;
+  const category = result.gestures[0]?.[0]?.categoryName;
+  if (category === "Closed_Fist") return "tree";
+  if (category === "Open_Palm") return "stars";
+  return "";
+}
+
+function recognize(active, model) {
+  let lastRun = -Infinity;
+  let lastVideoTime = -1;
+  let lastMatch = -Infinity;
+  let candidate = "";
+  let stable = "";
+  let missing = 0;
+
+  function frame(now) {
+    if (session !== active) return;
+    if (now - lastRun >= 72 && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      lastRun = now;
+      lastVideoTime = video.currentTime;
+      let result;
+      try {
+        result = model.recognizeForVideo(video, now);
+      } catch {
+        modelPromise = undefined;
+        failCamera("手势识别已中断，按 R 重试。");
+        model.close();
+        return;
+      }
+      const detected = classifyGesture(result);
+
+      if (detected) {
+        const confirmed = detected === candidate && now - lastMatch <= 340;
+        candidate = detected;
+        lastMatch = now;
+        missing = 0;
+        if (confirmed && stable !== detected) {
+          stable = detected;
+          setShape(stable);
+        }
+      } else if (++missing === 5) {
+        stable = "";
+      }
+    }
+    active.frame = requestAnimationFrame(frame);
+  }
+  active.frame = requestAnimationFrame(frame);
+}
+
+async function startCamera() {
+  if (session) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    failCamera("请在支持摄像头的浏览器中打开页面。");
+    return;
+  }
+
+  const active = {};
+  session = active;
+  cameraStatus.textContent = "正在启动手势识别。";
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+    });
+    if (session !== active) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    active.stream = stream;
+    for (const track of stream.getVideoTracks()) {
+      track.addEventListener("ended", () => {
+        if (session === active) failCamera("摄像头已断开，按 R 重试。");
+      }, { once: true });
+    }
+    video.srcObject = stream;
+    await video.play();
+  } catch (error) {
+    if (session === active) failCamera(cameraFailure(error));
+    return;
+  }
+  if (session !== active) return;
+
+  cameraStatus.textContent = "正在加载手势识别模型。";
+  try {
+    const model = await loadModel();
+    if (session !== active) return;
+    cameraStatus.textContent = "手势识别已开启。";
+    recognize(active, model);
+  } catch {
+    if (session === active) {
+      failCamera("手势模型加载失败，请检查网络后按 R 重试。");
+    }
+  }
+}
+
+window.addEventListener("pagehide", releaseCamera);
+window.addEventListener("pageshow", event => {
+  if (event.persisted) void startCamera();
+});
+void startCamera();
+  </script>
+</body>
+</html>
